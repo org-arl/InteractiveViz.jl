@@ -1,4 +1,7 @@
 # InteractiveViz.jl
+
+[![CI](https://github.com/org-arl/InteractiveViz.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/org-arl/InteractiveViz.jl/actions/workflows/CI.yml)
+
 Interactive visualization tools for Julia
 
 ![](https://raw.githubusercontent.com/org-arl/InteractiveViz.jl/master/docs/images/julia.png)
