@@ -2,6 +2,8 @@ using GeometryBasics
 using FillArrays
 using Makie
 
+const REDRAW_INTERVAL = 0.1
+
 ### figure-axis-plot container
 
 struct FigureAxisPlotEx{T}
@@ -34,11 +36,6 @@ repaint(fapd::FigureAxisPlotEx) = fapd.update()
 
 ### implementation
 
-# The methods below make use of `redraw_limit`.
-# When the user pans/zooms around the scene it can cause an excessive number of
-# updates, as the scene is redrawn for every movement causing image tearing.
-# Instead, we artificially limit the number of refreshes that occur.
-
 function iviz(f, data::PointSet)
   lims = limits(data)
   xrange = range(lims[1], lims[2]; length=2)
@@ -60,27 +57,14 @@ function iviz(f, data::PointSet)
     return pts[] = qdata.points
   end
 
-  resolution = current_axis().scene.camera.resolution
-  axislimits = current_axis().finallimits
-  update(resolution[], axislimits[])
-
-  onany(resolution, axislimits) do res, axlimits
-    if @isdefined(redraw_limit)
-      close(redraw_limit)
-    end
-    redraw_limit = Timer(x -> update(res, axlimits), 0.1)
-  end
-
-  return FigureAxisPlotEx(fap, () -> update(resolution[], axislimits[]), nothing)
+  return FigureAxisPlotEx(fap, track(update, current_axis()), nothing)
 end
 
 function iviz(f, data::Continuous1D)
   lims = limits(data)
   r = range(lims[1], lims[2]; length=2)
   qdata = sample(data, r, nothing)
-  x = Observable(qdata.x)
-  y = Observable(qdata.y)
-  fap = f(x, y)
+  fap = f(qdata.x, qdata.y)
 
   if current_axis().limits[] == (nothing, nothing)
     xlims!(current_axis(), lims[1], lims[2])
@@ -92,22 +76,10 @@ function iviz(f, data::Continuous1D)
     xrange = range(lims.origin[1], lims.origin[1] + lims.widths[1]; length=round(Int, res[1]))
     yrange = range(lims.origin[2], lims.origin[2] + lims.widths[2]; length=round(Int, res[2]))
     qdata = sample(data, xrange, yrange)
-    x.val = qdata.x
-    return y[] = qdata.y
+    return Makie.update!(plotof(fap); arg1=qdata.x, arg2=qdata.y)
   end
 
-  resolution = current_axis().scene.camera.resolution
-  axislimits = current_axis().finallimits
-  update(resolution[], axislimits[])
-
-  onany(resolution, axislimits) do res, axlimits
-    if @isdefined(redraw_limit)
-      close(redraw_limit)
-    end
-    redraw_limit = Timer(x -> update(res, axlimits), 0.1)
-  end
-
-  return FigureAxisPlotEx(fap, () -> update(resolution[], axislimits[]), nothing)
+  return FigureAxisPlotEx(fap, track(update, current_axis()), nothing)
 end
 
 function iviz(f, data::Continuous2D)
@@ -115,10 +87,7 @@ function iviz(f, data::Continuous2D)
   rx = range(lims[1], lims[2]; length=2)
   ry = range(lims[3], lims[4]; length=2)
   qdata = sample(data, rx, ry)
-  x = Observable(qdata.x)
-  y = Observable(qdata.y)
-  z = Observable(qdata.z)
-  fap = f(x, y, z)
+  fap = f(qdata.x, qdata.y, qdata.z)
 
   if current_axis().limits[] == (nothing, nothing)
     xlims!(current_axis(), lims[1], lims[2])
@@ -131,24 +100,36 @@ function iviz(f, data::Continuous2D)
     xrange = range(lims.origin[1], lims.origin[1] + lims.widths[1]; length=round(Int, res[1]))
     yrange = range(lims.origin[2], lims.origin[2] + lims.widths[2]; length=round(Int, res[2]))
     qdata = sample(data, xrange, yrange)
-    x.val = qdata.x
-    y.val = qdata.y
-    return z[] = qdata.z
+    return Makie.update!(plotof(fap); arg1=qdata.x, arg2=qdata.y, arg3=qdata.z)
   end
 
-  resolution = current_axis().scene.camera.resolution
-  axislimits = current_axis().finallimits
-  update(resolution[], axislimits[])
-
-  onany(resolution, axislimits) do res, axlimits
-    if @isdefined(redraw_limit)
-      close(redraw_limit)
-    end
-    redraw_limit = Timer(x -> update(res, axlimits), 0.1)
-  end
-
-  return FigureAxisPlotEx(fap, () -> update(resolution[], axislimits[]), nothing)
+  return FigureAxisPlotEx(fap, track(update, current_axis()), nothing)
 end
+
+### helpers
+
+plotof(fap::Union{Makie.FigureAxisPlot,Makie.AxisPlot}) = fap.plot
+plotof(plot) = plot
+
+# Panning and zooming fire many events in quick succession, so resampling is
+# limited to once per REDRAW_INTERVAL, always ending on the latest view.
+function track(update, axis)
+  resolution = axis.scene.camera.resolution
+  axislimits = axis.finallimits
+  refresh() = update(resolution[], axislimits[])
+  refresh()
+  pending = Threads.Atomic{Bool}(false)
+  onany(resolution, axislimits) do _, _
+    Threads.atomic_xchg!(pending, true) && return
+    Timer(REDRAW_INTERVAL) do _
+      pending[] = false
+      refresh()
+    end
+  end
+  return refresh
+end
+
+inspector_label(plot, index, p) = "x: $(p[1])\ny: $(p[2])\nz: $(p[3])"
 
 ### interface
 
@@ -174,17 +155,17 @@ ilines!(g, f::Function, xmin=0.0, xmax=1.0; kwargs...) = iviz((x, y) -> lines!(g
 ilines!(g, y::AbstractVector; kwargs...) = iviz((x, y) -> lines!(g, x, y; kwargs...), Samples1D(eachindex(y), y))
 ilines!(g, x::AbstractRange, y::AbstractVector; kwargs...) = iviz((x, y) -> lines!(g, x, y; kwargs...), Samples1D(x, y))
 
-iheatmap(f::Function, xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0; kwargs...) = iviz((x, y, z) -> heatmap(x, y, z; kwargs...), Function2D(f, xmin, xmax, ymin, ymax))
-iheatmap(z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(x, y, z; kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
-iheatmap(x::AbstractRange, y::AbstractRange, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(x, y, z; kwargs...), Samples2D(x, y, z))
-iheatmap(g, f::Function, xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0; kwargs...) = iviz((x, y, z) -> heatmap(g, x, y, z; kwargs...), Function2D(f, xmin, xmax, ymin, ymax))
-iheatmap(g, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(g, x, y, z; kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
-iheatmap(g, x::AbstractRange, y::AbstractRange, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(g, x, y, z; kwargs...), Samples2D(x, y, z))
+iheatmap(f::Function, xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0; kwargs...) = iviz((x, y, z) -> heatmap(x, y, z; inspector_label, kwargs...), Function2D(f, xmin, xmax, ymin, ymax))
+iheatmap(z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(x, y, z; inspector_label, kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
+iheatmap(x::AbstractRange, y::AbstractRange, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(x, y, z; inspector_label, kwargs...), Samples2D(x, y, z))
+iheatmap(g, f::Function, xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0; kwargs...) = iviz((x, y, z) -> heatmap(g, x, y, z; inspector_label, kwargs...), Function2D(f, xmin, xmax, ymin, ymax))
+iheatmap(g, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(g, x, y, z; inspector_label, kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
+iheatmap(g, x::AbstractRange, y::AbstractRange, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap(g, x, y, z; inspector_label, kwargs...), Samples2D(x, y, z))
 
-iheatmap!(g::FigureAxisPlotEx, f::Function, xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0; kwargs...) = iviz((x, y, z) -> heatmap!(g.axis, x, y, z; kwargs...), Function2D(f, xmin, xmax, ymin, ymax))
-iheatmap!(g::FigureAxisPlotEx, x::AbstractRange, y::AbstractRange, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap!(g.axis, x, y, z; kwargs...), Samples2D(x, y, z))
-iheatmap!(g::Axis, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap!(g, x, y, z; kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
-iheatmap!(g::FigureAxisPlotEx, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap!(g.axis, x, y, z; kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
+iheatmap!(g::FigureAxisPlotEx, f::Function, xmin=0.0, xmax=1.0, ymin=0.0, ymax=1.0; kwargs...) = iviz((x, y, z) -> heatmap!(g.axis, x, y, z; inspector_label, kwargs...), Function2D(f, xmin, xmax, ymin, ymax))
+iheatmap!(g::FigureAxisPlotEx, x::AbstractRange, y::AbstractRange, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap!(g.axis, x, y, z; inspector_label, kwargs...), Samples2D(x, y, z))
+iheatmap!(g::Axis, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap!(g, x, y, z; inspector_label, kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
+iheatmap!(g::FigureAxisPlotEx, z::AbstractMatrix; kwargs...) = iviz((x, y, z) -> heatmap!(g.axis, x, y, z; inspector_label, kwargs...), Samples2D(1:size(z, 1), 1:size(z, 2), z))
 
 export iscatter, ilines, iheatmap
 export iscatter!, ilines!, iheatmap!
