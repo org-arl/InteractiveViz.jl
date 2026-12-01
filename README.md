@@ -21,9 +21,18 @@ This package was partly inspired by the excellent [Datashader](https://datashade
 
 This package does not aim to provide comprehensive production quality plotting. It is aimed at interactive exploration of large datasets.
 
+### Makie alternatives
+
+Makie now has its own support for large datasets, and for some uses it is the better choice. It overlaps with _InteractiveViz_ for scatter plots and heatmaps. _InteractiveViz_ adds downsampled line plots and data generated on demand.
+
+- **Scatter plots.** Makie's `datashader()` is the better choice when density matters. It counts the points in each pixel and colors the pixel by that count, so dense and sparse regions look different. It also supports other aggregations and categorical data. `iscatter()` does not show density. It thins the points to at most one per pixel and draws them as normal Makie markers, so marker attributes such as size and shape apply, and individual points appear as markers when you zoom in. `datashader()` is experimental in Makie 0.24, and its API may change.
+- **Heatmaps of large matrices.** Makie's `Resampler` and `iheatmap()` both resample only the visible area and update it on zoom. They differ in how they reduce the data. `Resampler` interpolates, or averages when used with `Pyramid`, which gives a smooth picture and suits images and smoothly varying data. `iheatmap()` keeps the maximum in each pixel by default, so isolated peaks stay visible at full strength when zoomed out. This suits data such as spectrograms, where narrow features matter.
+- **Line plots.** Makie draws every sample of a line. This is exact and works for long series, but each redraw takes longer as the series grows. `ilines()` draws only the minimum and maximum in each pixel column, so short spikes are still shown, and panning and zooming stay noticeably faster for series with millions of samples. For shorter series, Makie's `lines()` is all you need.
+- **Functions and custom data sources.** Makie can plot a function, but evaluates it once on a fixed grid. `ilines()` and `iheatmap()` evaluate the function again for each new view, at the display resolution, so you can pan and zoom without limit. The same mechanism is open to user-defined data sources (see [Data sources](#data-sources)).
+
 ### Installation
 
-Install InteractiveViz.jl with one of the Makie backends that support interactivity (GLMakie or WebGLMakie).
+Install InteractiveViz.jl with one of the Makie backends that support interactivity (GLMakie or WGLMakie). InteractiveViz requires Makie 0.24 or later.
 
 ```julia
 julia>]
@@ -41,8 +50,6 @@ WGLMakie.activate!()
 ```
 
 ### Quick start
-
-**NOTE: `InteractiveViz` API and internals changed in `v0.4`. If you're familiar with the older API, do read through the documentation again. The functionality has not changed much, but the `v0.4` uses the new Makie layout functionality and has improved its internal design to provide a more flexible data source API.**
 
 Let's start off visualizing a simple function of one variable:
 ```julia
